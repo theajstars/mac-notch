@@ -69,16 +69,25 @@ final class AudioDeviceMonitor: NSObject, ObservableObject {
         devices = []
     }
 
-    @objc private func deviceConnected(_ note: IOBluetoothUserNotification, device: IOBluetoothDevice) {
-        MainActor.assumeIsolated { handleConnect(device) }
+    // IOBluetooth can deliver these on a background thread (e.g. AirPods reconnecting while the
+    // Mac wakes), so never assume the main actor here: hop to main first.
+    @objc nonisolated private func deviceConnected(_ note: IOBluetoothUserNotification, device: IOBluetoothDevice) {
+        nonisolated(unsafe) let device = device
+        DispatchQueue.main.async { [weak self] in
+            MainActor.assumeIsolated { self?.handleConnect(device) }
+        }
     }
 
-    @objc private func deviceDisconnected(_ note: IOBluetoothUserNotification, device: IOBluetoothDevice) {
-        MainActor.assumeIsolated {
-            let id = device.addressString ?? ""
-            disconnectNotes.removeValue(forKey: id)?.unregister()
-            devices.removeAll { $0.id == id }
-            DebugLog.write("bluetooth: disconnected \(device.name ?? id)")
+    @objc nonisolated private func deviceDisconnected(_ note: IOBluetoothUserNotification, device: IOBluetoothDevice) {
+        nonisolated(unsafe) let device = device
+        DispatchQueue.main.async { [weak self] in
+            MainActor.assumeIsolated {
+                guard let self else { return }
+                let id = device.addressString ?? ""
+                self.disconnectNotes.removeValue(forKey: id)?.unregister()
+                self.devices.removeAll { $0.id == id }
+                DebugLog.write("bluetooth: disconnected \(device.name ?? id)")
+            }
         }
     }
 
