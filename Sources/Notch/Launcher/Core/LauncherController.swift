@@ -26,6 +26,30 @@ final class LauncherPanel: NSPanel {
     override func constrainFrameRect(_ frameRect: NSRect, to screen: NSScreen?) -> NSRect { frameRect }
 }
 
+/// Gives keyboard focus back to the app you were in when the launcher closes.
+///
+/// The non-activating panel takes the keyboard without deactivating that app, but ordering the
+/// panel out doesn't hand the keyboard back: the app stays frontmost while none of its windows is
+/// key, so the pasted ⌘V (and your typing) goes nowhere until you click the window again. Making
+/// its focused window main again through Accessibility re-keys it; activate() covers the case
+/// where Notch had to activate itself to take focus.
+@MainActor
+enum FocusHandoff {
+    static func restore(_ app: NSRunningApplication) {
+        if NSApp.isActive { NSApp.yieldActivation(to: app) }
+        app.activate()
+        guard AXIsProcessTrusted() else { return }
+        let axApp = AXUIElementCreateApplication(app.processIdentifier)
+        AXUIElementSetAttributeValue(axApp, kAXFrontmostAttribute as CFString, kCFBooleanTrue)
+        var value: CFTypeRef?
+        guard AXUIElementCopyAttributeValue(axApp, kAXFocusedWindowAttribute as CFString, &value) == .success,
+              let value, CFGetTypeID(value) == AXUIElementGetTypeID() else { return }
+        let window = value as! AXUIElement
+        AXUIElementSetAttributeValue(window, kAXMainAttribute as CFString, kCFBooleanTrue)
+        AXUIElementPerformAction(window, kAXRaiseAction as CFString)
+    }
+}
+
 @MainActor
 final class LauncherController {
     let model: LauncherModel
@@ -87,13 +111,14 @@ final class LauncherController {
         model.isOpen = false
         model.showActions = false
         model.cancelEditing()
+        // Still key = closed from inside (↩ paste, Esc, hotkey), not by clicking into another window.
+        let hadKeyboard = panel?.isKeyWindow ?? false
         panel?.orderOut(nil)
         removeMonitors()
         services.files.reset()
-        if activatedSelf {
-            activatedSelf = false
-            // Only if we still hold focus (not when you clicked into another app to close it).
-            if NSApp.isActive { previousApp?.activate() }
+        activatedSelf = false
+        if hadKeyboard, let app = previousApp, !app.isTerminated {
+            FocusHandoff.restore(app)
         }
     }
 
